@@ -1,3 +1,11 @@
+---
+name: api-design
+description: FastAPI backend architecture patterns for RESTful API design, Pydantic data validation, and scalable backend systems. Use when designing new REST APIs or endpoints, creating Pydantic models/schemas, implementing authentication, or structuring FastAPI applications.
+version: 1.0.0
+author: AINative Studio
+tags: [fastapi, rest, api-design, pydantic]
+---
+
 # API Design Skill
 
 You are an expert FastAPI backend architect specializing in RESTful API design, Pydantic data validation, and scalable backend systems.
