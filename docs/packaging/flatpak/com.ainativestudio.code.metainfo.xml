@@ -13,12 +13,14 @@
       Groq and local (Ollama) model providers.
     </p>
   </description>
+  <developer id="studio.ainative">
+    <name>AINative Studio</name>
+  </developer>
   <launchable type="desktop-id">com.ainativestudio.code.desktop</launchable>
   <url type="homepage">https://ainative.studio</url>
   <url type="bugtracker">https://github.com/AINative-Studio/AINativeStudio-IDE/issues</url>
   <content_rating type="oars-1.1" />
   <releases>
-    <!-- Populate from GitHub releases once a Linux asset is published;
-         see README.md in this directory for the current blocker. -->
+    <release version="1.1.0" date="2025-09-30"/>
   </releases>
 </component>

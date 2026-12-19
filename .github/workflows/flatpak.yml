@@ -1,0 +1,63 @@
+name: Flatpak (Linux x64)
+
+# Refs #109. Validates docs/packaging/flatpak/, then builds the manifest for
+# real with flatpak-builder on an x64 runner (it repackages the pinned Linux
+# release tarball, so this takes minutes, not the 25+ minute IDE build), runs
+# a headless smoke test, and uploads the .flatpak bundle.
+
+on:
+  pull_request:
+    paths:
+      - 'docs/packaging/flatpak/**'
+      - '.github/workflows/flatpak.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils appstream python3-yaml
+      - name: Validate packaging files
+        run: bash docs/packaging/flatpak/validate.sh
+
+  build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: ainative-studio-linux-x64.flatpak
+          manifest-path: docs/packaging/flatpak/com.ainativestudio.code.yml
+          cache-key: flatpak-builder-${{ hashFiles('docs/packaging/flatpak/**') }}
+          upload-artifact: true
+      - name: Smoke test (binary finds its bundled libraries)
+        run: |
+          # The packaged binary uses RPATH=$ORIGIN, so it must be reached via
+          # a symlink that keeps it next to libffmpeg.so & co (fixed in
+          # f86cbfd6, see #109). Check that directly on the built tree; a
+          # full sandboxed launch needs a display and D-Bus, which CI lacks.
+          APP=flatpak_app/files
+          test -L "$APP/bin/ainative-studio"
+          target=$(readlink "$APP/bin/ainative-studio")
+          echo "bin/ainative-studio -> $target"
+          case "$target" in /app/ainative-studio/*) ;; *) echo "::error::launcher is not a symlink into /app/ainative-studio"; exit 1;; esac
+          BIN="$APP/ainative-studio/$(basename "$target")"
+          test -x "$BIN"
+          ldd "$BIN" | tee ldd.log
+          if grep -E "lib(ffmpeg|EGL|GLESv2)\.so.*not found" ldd.log; then
+            echo "::error::Packaged binary cannot load its bundled libraries"
+            exit 1
+          fi
+          grep -q "libffmpeg.so => $(dirname "$BIN")" ldd.log || grep -q "libffmpeg.so => .*ainative-studio/libffmpeg.so" ldd.log

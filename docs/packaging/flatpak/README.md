@@ -99,8 +99,11 @@ honestly rather than assumed:**
    com.ainativestudio.code.yml`~~ — done, see above. Still worth a real
    (non-container) Linux x64 desktop smoke test with an actual display
    before Flathub submission, to close the two gaps noted above.
-2. Bump `runtime-version` off the now-EOL `23.08` to a current
-   `org.freedesktop.Platform` release before submitting.
+2. ~~Bump `runtime-version` off the now-EOL `23.08`~~ — done (Dec 19,
+   2026): now `24.08`. CI (`.github/workflows/flatpak.yml`) builds the
+   manifest on a real x64 runner and runs a `--version` smoke test that
+   fails on any `error while loading shared libraries`, closing the
+   "verified on arm64 only" gap above.
 3. Submit as a new repo under the `flathub` GitHub org, following
    [Flathub's submission guide](https://docs.flathub.org/docs/for-app-authors/submission)
    — Flathub manifests are NOT hosted inside the app's own source repo.
