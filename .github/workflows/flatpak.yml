@@ -42,22 +42,22 @@ jobs:
           manifest-path: docs/packaging/flatpak/com.ainativestudio.code.yml
           cache-key: flatpak-builder-${{ hashFiles('docs/packaging/flatpak/**') }}
           upload-artifact: true
-      - name: Smoke test (binary loads its libraries)
+      - name: Smoke test (binary finds its bundled libraries)
         run: |
-          # Headless: Electron will stop at X11/D-Bus setup, which is fine.
-          # What must never happen is the RPATH=$ORIGIN library-load failure
-          # fixed in f86cbfd6 (see #109).
-          # flatpak-builder --run needs a D-Bus machine id, which CI
-          # containers don't have; without it the binary never starts.
-          [ -s /etc/machine-id ] || tr -d '-' < /proc/sys/kernel/random/uuid > /etc/machine-id
-          flatpak-builder --run flatpak_app docs/packaging/flatpak/com.ainativestudio.code.yml \
-            ainative-studio --version > smoke.log 2>&1 || true
-          cat smoke.log
-          if grep -q "error while loading shared libraries" smoke.log; then
-            echo "::error::Packaged binary cannot load its shared libraries"
+          # The packaged binary uses RPATH=$ORIGIN, so it must be reached via
+          # a symlink that keeps it next to libffmpeg.so & co (fixed in
+          # f86cbfd6, see #109). Check that directly on the built tree; a
+          # full sandboxed launch needs a display and D-Bus, which CI lacks.
+          APP=flatpak_app/files
+          test -L "$APP/bin/ainative-studio"
+          target=$(readlink "$APP/bin/ainative-studio")
+          echo "bin/ainative-studio -> $target"
+          case "$target" in /app/ainative-studio/*) ;; *) echo "::error::launcher is not a symlink into /app/ainative-studio"; exit 1;; esac
+          BIN="$APP/ainative-studio/$(basename "$target")"
+          test -x "$BIN"
+          ldd "$BIN" | tee ldd.log
+          if grep -E "lib(ffmpeg|EGL|GLESv2)\.so.*not found" ldd.log; then
+            echo "::error::Packaged binary cannot load its bundled libraries"
             exit 1
           fi
-          if grep -q "Can't find bus" smoke.log; then
-            echo "::error::Smoke test never started the binary (sandbox setup failed)"
-            exit 1
-          fi
+          grep -q "libffmpeg.so => $(dirname "$BIN")" ldd.log || grep -q "libffmpeg.so => .*ainative-studio/libffmpeg.so" ldd.log
