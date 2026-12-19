@@ -9,6 +9,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IUpdateService, StateType } from '../../../../platform/update/common/update.js';
 import { IAINativeUpdateService } from '../common/ainativeUpdateService.js';
 import { AINativeCheckUpdateResponse } from '../common/ainativeUpdateServiceTypes.js';
+import { AINATIVE_LATEST_RELEASE_API, isUpToDate as isReleaseUpToDate } from '../common/ainativeUpdateCheck.js';
 
 
 
@@ -95,7 +96,8 @@ export class AINativeMainUpdateService extends Disposable implements IAINativeUp
 
 	private async _manualCheckGHTagIfDisabled(explicit: boolean): Promise<AINativeCheckUpdateResponse> {
 		try {
-			const response = await fetch('https://api.github.com/repos/AINative-Studio/binaries/releases/latest');
+			// Refs #187: AINative-Studio/binaries has no releases; ours live on the IDE repo.
+			const response = await fetch(AINATIVE_LATEST_RELEASE_API);
 
 			const data = await response.json();
 			const version = data.tag_name;
@@ -103,7 +105,8 @@ export class AINativeMainUpdateService extends Disposable implements IAINativeUp
 			const myVersion = this._productService.version
 			const latestVersion = version
 
-			const isUpToDate = myVersion === latestVersion // only makes sense if response.ok
+			// "v2.0.0" vs "2.0.0" used to compare unequal forever (Refs #187).
+			const isUpToDate = isReleaseUpToDate(myVersion, latestVersion) // only makes sense if response.ok
 
 			let message: string | null
 			let action: 'reinstall' | undefined
