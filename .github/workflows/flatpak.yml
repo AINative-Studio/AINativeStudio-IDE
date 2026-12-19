@@ -1,0 +1,56 @@
+name: Flatpak (Linux x64)
+
+# Refs #109. Validates docs/packaging/flatpak/, then builds the manifest for
+# real with flatpak-builder on an x64 runner (it repackages the pinned Linux
+# release tarball, so this takes minutes, not the 25+ minute IDE build), runs
+# a headless smoke test, and uploads the .flatpak bundle.
+
+on:
+  pull_request:
+    paths:
+      - 'docs/packaging/flatpak/**'
+      - '.github/workflows/flatpak.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils appstream python3-yaml
+      - name: Validate packaging files
+        run: bash docs/packaging/flatpak/validate.sh
+
+  build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Flatpak bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: ainative-studio-linux-x64.flatpak
+          manifest-path: docs/packaging/flatpak/com.ainativestudio.code.yml
+          cache-key: flatpak-builder-${{ hashFiles('docs/packaging/flatpak/**') }}
+          upload-artifact: true
+      - name: Smoke test (binary loads its libraries)
+        run: |
+          # Headless: Electron will stop at X11/D-Bus setup, which is fine.
+          # What must never happen is the RPATH=$ORIGIN library-load failure
+          # fixed in f86cbfd6 (see #109).
+          flatpak-builder --run flatpak_app docs/packaging/flatpak/com.ainativestudio.code.yml \
+            ainative-studio --version > smoke.log 2>&1 || true
+          cat smoke.log
+          if grep -q "error while loading shared libraries" smoke.log; then
+            echo "::error::Packaged binary cannot load its shared libraries"
+            exit 1
+          fi
