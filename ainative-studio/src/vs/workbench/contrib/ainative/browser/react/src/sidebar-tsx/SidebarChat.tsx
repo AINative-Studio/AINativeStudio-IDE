@@ -38,6 +38,7 @@ import { removeMCPToolNamePrefix } from '../../../../common/mcpServiceTypes.js';
 import { StatusDot, StatusDotState } from '../primitives/StatusDot.js';
 import { FileDiff } from '../../../../common/shadowWorkspaceService.js';
 import { ShadowTypeCheckResult } from '../../../../common/shadowTypeCheckService.js';
+import { codyChatPlaceholder } from '../../../../common/codyIdentity.js';
 
 
 
@@ -3299,7 +3300,7 @@ export const SidebarChat = () => {
 		<AINativeInputBox2
 			enableAtToMention
 			className={`min-h-[81px] px-0.5 py-0.5`}
-			placeholder={`@ to mention, ${keybindingString ? `${keybindingString} to add a selection. ` : ''}Enter instructions...`}
+			placeholder={codyChatPlaceholder(keybindingString)}
 			onChangeText={onChangeText}
 			onKeyDown={onKeyDown}
 			onFocus={() => { chatThreadsService.setCurrentlyFocusedMessageIdx(undefined) }}
