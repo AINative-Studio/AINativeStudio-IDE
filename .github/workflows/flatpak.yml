@@ -47,10 +47,17 @@ jobs:
           # Headless: Electron will stop at X11/D-Bus setup, which is fine.
           # What must never happen is the RPATH=$ORIGIN library-load failure
           # fixed in f86cbfd6 (see #109).
+          # flatpak-builder --run needs a D-Bus machine id, which CI
+          # containers don't have; without it the binary never starts.
+          [ -s /etc/machine-id ] || tr -d '-' < /proc/sys/kernel/random/uuid > /etc/machine-id
           flatpak-builder --run flatpak_app docs/packaging/flatpak/com.ainativestudio.code.yml \
             ainative-studio --version > smoke.log 2>&1 || true
           cat smoke.log
           if grep -q "error while loading shared libraries" smoke.log; then
             echo "::error::Packaged binary cannot load its shared libraries"
+            exit 1
+          fi
+          if grep -q "Can't find bus" smoke.log; then
+            echo "::error::Smoke test never started the binary (sandbox setup failed)"
             exit 1
           fi
