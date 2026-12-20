@@ -21,17 +21,37 @@ import { IConvertToLLMMessageService } from './convertToLLMMessageService.js'
 import { ILLMMessageService } from '../common/sendLLMMessageService.js'
 import { gitCommitMessage_systemMessage, gitCommitMessage_userMessage } from '../common/prompt/prompts.js'
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js'
+import { ITextFileService, ITextFileSaveEvent } from '../../../services/textfile/common/textfiles.js'
+import { URI } from '../../../../base/common/uri.js'
+import { IMarkerService, MarkerSeverity } from '../../../../platform/markers/common/markers.js'
+import { LintErrorItem } from '../common/toolsServiceTypes.js'
+import { shouldProcessOnSaveHook } from '../common/hooksTypes.js'
 
 /**
  * Hooks: event-driven agent automation (issue #162).
  *
- * This is a first, intentionally narrow slice: exactly one built-in hook,
- * "summarize the commit that was just made," triggered by observing SCM
- * resource changes + a HEAD diff (see HOOKS_DESIGN.md §4a for why a true
- * `onDidCommit` event isn't reachable from the workbench side without a new
- * extension-host IPC bridge). Generic hook authoring is out of scope here;
- * see HOOKS_DESIGN.md for the full design and future phases.
+ * First built-in hook (previous slice): "summarize the commit that was just
+ * made," triggered by observing SCM resource changes + a HEAD diff (see
+ * HOOKS_DESIGN.md §4a for why a true `onDidCommit` event isn't reachable
+ * from the workbench side without a new extension-host IPC bridge).
+ *
+ * Second built-in hook (this slice, HOOKS_DESIGN.md §4b): on-save lint
+ * check. `ITextFileService.onDidSave` is a stable, directly-observable
+ * workbench-side event (no extension-host hop needed, unlike on-commit).
+ * Scoped narrowly for this pass: it surfaces lint/type errors the language
+ * service *already computed* for the saved file (the same source
+ * `read_lint_errors` reads via `IMarkerService`) rather than invoking the
+ * agent loop - a full "ask Cody to fix this" pass through
+ * `addUserMessageAndStreamResponse` is a reasonable next slice once this
+ * narrower, cheaper check has validated the on-save wiring.
+ *
+ * Generic hook authoring is out of scope here; see HOOKS_DESIGN.md for the
+ * full design and future phases.
  */
+
+const POST_COMMIT_DEBOUNCE_MS = 500
+const SAVE_DEBOUNCE_MS = 300
+const MAX_LINT_ERRORS_TO_SHOW = 100
 
 export interface IHooksService {
 	readonly _serviceBrand: undefined
@@ -39,14 +59,13 @@ export interface IHooksService {
 
 export const IHooksService = createDecorator<IHooksService>('ainativeHooksService')
 
-const POST_COMMIT_DEBOUNCE_MS = 500
-
 class HooksService extends Disposable implements IHooksService {
 	readonly _serviceBrand: undefined
 
 	private readonly _repoDisposables = this._register(new DisposableMap<string, { dispose(): void }>())
 	private readonly _lastSeenHeadOfRepo = new Map<string, string>()
 	private readonly _ainativeSCM: IAINativeSCMService
+	private readonly _saveDelayersByResource = new Map<string, ThrottledDelayer<void>>()
 
 	constructor(
 		@ISCMService private readonly _scmService: ISCMService,
@@ -56,6 +75,8 @@ class HooksService extends Disposable implements IHooksService {
 		@ILLMMessageService private readonly _llmMessageService: ILLMMessageService,
 		@INotificationService private readonly _notificationService: INotificationService,
 		@IClipboardService private readonly _clipboardService: IClipboardService,
+		@ITextFileService private readonly _textFileService: ITextFileService,
+		@IMarkerService private readonly _markerService: IMarkerService,
 	) {
 		super()
 		this._ainativeSCM = ProxyChannel.toService<IAINativeSCMService>(mainProcessService.getChannel('ainative-channel-scm'))
@@ -64,6 +85,7 @@ class HooksService extends Disposable implements IHooksService {
 			this._watchRepo(repo)
 		}
 		this._register(this._scmService.onDidAddRepository(repo => this._watchRepo(repo)))
+		this._register(this._textFileService.files.onDidSave(e => this._onFileSaved(e)))
 		this._register(this._scmService.onDidRemoveRepository(repo => {
 			this._repoDisposables.deleteAndDispose(repo.id)
 			this._lastSeenHeadOfRepo.delete(repo.id)
@@ -182,6 +204,66 @@ class HooksService extends Disposable implements IHooksService {
 			}
 		}
 	}
+
+	private _onFileSaved(e: ITextFileSaveEvent): void {
+		if (!this._settingsService.state.globalSettings.enableFormatOnSaveHook) return
+
+		const resource = e.model.resource
+		if (!shouldProcessOnSaveHook(resource)) return
+
+		const key = resource.toString()
+		let delayer = this._saveDelayersByResource.get(key)
+		if (!delayer) {
+			delayer = new ThrottledDelayer<void>(SAVE_DEBOUNCE_MS)
+			this._saveDelayersByResource.set(key, delayer)
+		}
+		delayer.trigger(() => this._checkLintErrorsAfterSave(resource))
+			.catch(() => { /* superseded trigger, ignore */ })
+			.finally(() => {
+				// Nothing else queued for this resource - drop the delayer so the
+				// map doesn't grow unbounded across every file ever saved in the session.
+				if (this._saveDelayersByResource.get(key) === delayer && !delayer!.isTriggered()) {
+					delayer!.dispose()
+					this._saveDelayersByResource.delete(key)
+				}
+			})
+	}
+
+	private async _checkLintErrorsAfterSave(resource: URI): Promise<void> {
+		const lintErrors = this._markerService
+			.read({ resource })
+			.filter(m => m.severity === MarkerSeverity.Error || m.severity === MarkerSeverity.Warning)
+			.slice(0, MAX_LINT_ERRORS_TO_SHOW)
+			.map((m): LintErrorItem => ({
+				code: typeof m.code === 'string' ? m.code : m.code?.value || '',
+				message: (m.severity === MarkerSeverity.Error ? '(error) ' : '(warning) ') + m.message,
+				startLineNumber: m.startLineNumber,
+				endLineNumber: m.endLineNumber,
+			}))
+
+		if (!lintErrors.length) return
+
+		const errorCount = lintErrors.filter(l => l.message.startsWith('(error)')).length
+		const warningCount = lintErrors.length - errorCount
+		const fileName = resource.path.split('/').pop() || resource.path
+
+		this._notificationService.notify({
+			severity: errorCount > 0 ? Severity.Warning : Severity.Info,
+			message: localize2(
+				'ainativeHooksSaveLintSummary',
+				'Cody: {0} has {1} lint issue(s) after save ({2} error(s), {3} warning(s)).',
+				fileName, lintErrors.length, errorCount, warningCount
+			).value,
+		})
+	}
+
+	override dispose(): void {
+		for (const delayer of this._saveDelayersByResource.values()) {
+			delayer.dispose()
+		}
+		this._saveDelayersByResource.clear()
+		super.dispose()
+	}
 }
 
 registerSingleton(IHooksService, HooksService, InstantiationType.Eager)
@@ -202,5 +284,24 @@ registerAction2(class extends Action2 {
 		notificationService.info(newVal
 			? localize2('ainativeHookEnabled', 'Commit-summary hook enabled: a suggested one-line summary will be shown after each commit.').value
 			: localize2('ainativeHookDisabled', 'Commit-summary hook disabled.').value)
+	}
+})
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'ainative.hooks.toggleFormatOnSaveHook',
+			title: localize2('ainativeToggleFormatOnSaveHook', 'AINative Studio: Toggle "Lint Check on Save" Hook'),
+			f1: true,
+		})
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const settingsService = accessor.get(IAINativeSettingsService)
+		const notificationService = accessor.get(INotificationService)
+		const newVal = !settingsService.state.globalSettings.enableFormatOnSaveHook
+		await settingsService.setGlobalSetting('enableFormatOnSaveHook', newVal)
+		notificationService.info(newVal
+			? localize2('ainativeSaveHookEnabled', 'Lint-check-on-save hook enabled: saved files will be checked for lint/type errors.').value
+			: localize2('ainativeSaveHookDisabled', 'Lint-check-on-save hook disabled.').value)
 	}
 })
