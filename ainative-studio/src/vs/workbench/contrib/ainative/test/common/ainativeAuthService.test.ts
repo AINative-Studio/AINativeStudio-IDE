@@ -1192,4 +1192,63 @@ suite('AINativeAuthService', () => {
 			strictEqual(authService.getAuthState(), AuthState.Unauthenticated);
 		});
 	});
+
+	suite('setSession (GitHub OAuth / externally-obtained tokens)', () => {
+		// Issue #190: AINativeLoginModal.tsx's GitHub OAuth success handler has no way
+		// to hand the token/user it already received from GitHubOAuthService's callback
+		// exchange into this service's session state. There is currently no API on
+		// IAINativeSessionAuthService for that -- setSession() is the fix.
+		test('should mark the service authenticated with the supplied token and user, without calling the login endpoint', async () => {
+			let fetchCalled = false;
+			global.fetch = async (): Promise<Response> => {
+				fetchCalled = true;
+				throw new Error('setSession must not call the network - it already has a verified token');
+			};
+
+			const accessToken = createMockJWT({ exp: Math.floor(Date.now() / 1000) + 3600 });
+			const refreshToken = createMockJWT({ exp: Math.floor(Date.now() / 1000) + 7200 });
+			const user = {
+				id: 'gh-user-1',
+				email: 'octocat@ainative.studio',
+				name: 'Octocat',
+				role: 'user'
+			};
+
+			authService.setSession(accessToken, refreshToken, user);
+
+			strictEqual(fetchCalled, false);
+			strictEqual(authService.isAuthenticated(), true);
+			strictEqual(authService.getAuthState(), AuthState.Authenticated);
+			strictEqual(authService.getAccessToken(), accessToken);
+			deepStrictEqual(authService.getUser(), user);
+		});
+
+		test('should persist the session to encrypted storage so it survives reload', async () => {
+			const accessToken = createMockJWT({ exp: Math.floor(Date.now() / 1000) + 3600 });
+			const refreshToken = createMockJWT({ exp: Math.floor(Date.now() / 1000) + 7200 });
+			const user = { id: 'gh-user-2', email: 'hubot@ainative.studio', role: 'user' };
+
+			authService.setSession(accessToken, refreshToken, user);
+
+			// Wait for the async storage write to flush.
+			await new Promise(resolve => setTimeout(resolve, 50));
+
+			const reloaded = new AINativeAuthService(encryptionService, storageService);
+			disposables.add(reloaded);
+			await new Promise(resolve => setTimeout(resolve, 100));
+
+			strictEqual(reloaded.isAuthenticated(), true);
+			deepStrictEqual(reloaded.getUser(), user);
+		});
+
+		test('should fire onDidChangeAuthState with Authenticated', () => {
+			const states: AuthState[] = [];
+			disposables.add(authService.onDidChangeAuthState(state => states.push(state)));
+
+			const accessToken = createMockJWT({ exp: Math.floor(Date.now() / 1000) + 3600 });
+			authService.setSession(accessToken, undefined, { id: 'gh-user-3', email: 'x@ainative.studio', role: 'user' });
+
+			ok(states.includes(AuthState.Authenticated));
+		});
+	});
 });

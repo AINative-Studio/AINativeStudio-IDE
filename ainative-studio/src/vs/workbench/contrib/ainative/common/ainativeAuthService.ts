@@ -108,6 +108,17 @@ export interface IAINativeSessionAuthService {
 	login(email: string, password: string): Promise<AINativeAuthResult>;
 
 	/**
+	 * Adopt a session that was already established elsewhere (e.g. a GitHub
+	 * OAuth callback that exchanged its code for a token directly with the
+	 * backend). Unlike login(), this never calls the network - it persists
+	 * an already-verified token/user pair and marks the service Authenticated.
+	 * @param accessToken Verified JWT access token
+	 * @param refreshToken Refresh token, if the caller has one
+	 * @param user User profile that came back with the token
+	 */
+	setSession(accessToken: string, refreshToken: string | undefined, user: AINativeUser): void;
+
+	/**
 	 * Logout current user and blacklist token
 	 */
 	logout(): Promise<void>;
@@ -351,6 +362,28 @@ export class AINativeAuthService extends Disposable implements IAINativeSessionA
 		} finally {
 			this._loginInProgress = false;
 		}
+	}
+
+	/**
+	 * Adopt a session established elsewhere (GitHub OAuth callback). Does not
+	 * call the network - the caller already has a verified token/user pair.
+	 */
+	setSession(accessToken: string, refreshToken: string | undefined, user: AINativeUser): void {
+		this._accessToken = accessToken;
+		this._refreshToken = refreshToken ?? null;
+		this._user = user;
+
+		// Persist to encrypted storage (fire-and-forget, matching login()'s own
+		// error handling: a storage write failure should not block the caller
+		// from treating the session as live - it just won't survive a reload).
+		void this._saveToStorage().catch(error => {
+			console.error('[AINativeAuthService] Failed to persist setSession:', error);
+		});
+
+		this._authState = AuthState.Authenticated;
+		this._onDidChangeAuthState.fire(this._authState);
+
+		console.log('[AINativeAuthService] Session established for:', user.email);
 	}
 
 	/**

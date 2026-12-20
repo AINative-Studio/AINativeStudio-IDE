@@ -44,6 +44,12 @@ class MockAuthService implements IAINativeSessionAuthService {
 		return { success: true, accessToken: this._accessToken };
 	}
 
+	setSession(accessToken: string, refreshToken: string | undefined, user: AINativeUser): void {
+		this._authState = AuthState.Authenticated;
+		this._accessToken = accessToken;
+		this._user = user;
+	}
+
 	async logout(): Promise<void> {
 		this._authState = AuthState.Unauthenticated;
 		this._accessToken = null;
