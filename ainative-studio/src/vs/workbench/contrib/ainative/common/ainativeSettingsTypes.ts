@@ -527,6 +527,10 @@ export type GlobalSettings = {
 	/** Hooks (#162): when true, a notification suggesting a one-line summary
 	 * is shown after each git commit. First built-in hook; see HOOKS_DESIGN.md. */
 	enableCommitMessageHook: boolean;
+	/** Hooks (#162): when true, saved files are checked against the language
+	 * service's existing lint/type markers and a notification surfaces any
+	 * errors or warnings found. Second built-in hook; see HOOKS_DESIGN.md §4b. */
+	enableFormatOnSaveHook: boolean;
 	/** Vibe Coder Mode, per the redesign (docs/design/handoff README "Vibe Coder Mode"):
 	 * hides the sidebar/panel/activity bar/editor-tab chrome via IWorkbenchLayoutService so
 	 * the chat surface runs near-full-screen. Persisted (not just onboarding's initial-mode
@@ -561,6 +565,7 @@ export const defaultGlobalSettings: GlobalSettings = {
 	autoAcceptLLMChanges: false,
 	managedAPI: defaultManagedAPISettings,
 	enableCommitMessageHook: false,
+	enableFormatOnSaveHook: false,
 	isVibeCoderMode: false,
 }
 

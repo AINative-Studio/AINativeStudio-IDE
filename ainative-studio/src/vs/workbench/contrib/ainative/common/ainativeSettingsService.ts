@@ -304,6 +304,9 @@ class AINativeSettingsService extends Disposable implements IAINativeSettingsSer
 			if (!readS.globalSettings.managedAPI) {
 				readS.globalSettings.managedAPI = deepClone(defaultManagedAPISettings);
 			}
+
+			// Hooks (#162): second built-in hook, default off like the first
+			if (readS.globalSettings.enableFormatOnSaveHook === undefined) readS.globalSettings.enableFormatOnSaveHook = false;
 		}
 		catch (e) {
 			readS = defaultState()
