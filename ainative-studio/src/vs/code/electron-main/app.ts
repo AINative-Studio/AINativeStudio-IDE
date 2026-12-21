@@ -132,6 +132,8 @@ import { AINativeMainUpdateService } from '../../workbench/contrib/ainative/elec
 import { LLMMessageChannel } from '../../workbench/contrib/ainative/electron-main/sendLLMMessageChannel.js';
 import { AINativeSCMService } from '../../workbench/contrib/ainative/electron-main/ainativeSCMMainService.js';
 import { IAINativeSCMService } from '../../workbench/contrib/ainative/common/ainativeSCMTypes.js';
+import { ShadowNodeOpsMainService } from '../../workbench/contrib/ainative/electron-main/shadowNodeOpsMainService.js';
+import { IShadowNodeOpsService } from '../../workbench/contrib/ainative/common/shadowNodeOpsTypes.js';
 import { MCPChannel } from '../../workbench/contrib/ainative/electron-main/mcpChannel.js';
 /**
  * The main VS Code application. There will only ever be one instance,
@@ -1105,6 +1107,7 @@ export class CodeApplication extends Disposable {
 		services.set(IMetricsService, new SyncDescriptor(MetricsMainService, undefined, false));
 		services.set(IAINativeUpdateService, new SyncDescriptor(AINativeMainUpdateService, undefined, false));
 		services.set(IAINativeSCMService, new SyncDescriptor(AINativeSCMService, undefined, false));
+		services.set(IShadowNodeOpsService, new SyncDescriptor(ShadowNodeOpsMainService, undefined, false));
 
 		// Default Extensions Profile Init
 		services.set(IExtensionsProfileScannerService, new SyncDescriptor(ExtensionsProfileScannerService, undefined, true));
@@ -1249,6 +1252,10 @@ export class CodeApplication extends Disposable {
 		// AINative added this
 		const ainativeSCMChannel = ProxyChannel.fromService(accessor.get(IAINativeSCMService), disposables);
 		mainProcessElectronServer.registerChannel('ainative-channel-scm', ainativeSCMChannel);
+
+		// AINative added this
+		const shadowNodeOpsChannel = ProxyChannel.fromService(accessor.get(IShadowNodeOpsService), disposables);
+		mainProcessElectronServer.registerChannel('ainative-channel-shadowNodeOps', shadowNodeOpsChannel);
 
 		// AINative added this
 		const mcpChannel = new MCPChannel();

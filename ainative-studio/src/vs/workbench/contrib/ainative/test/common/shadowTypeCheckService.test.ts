@@ -17,6 +17,11 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ShadowWorkspaceService } from '../../common/shadowWorkspaceService.js';
 import { ShadowTypeCheckService } from '../../common/shadowTypeCheckService.js';
+import { createTestMainProcessService } from './shadowNodeOpsTestUtils.js';
+import type { INativeWorkbenchEnvironmentService } from '../../../../services/environment/electron-sandbox/environmentService.js';
+
+// #201: see shadowWorkspaceService.test.ts's own comment on this same fake.
+const fakeEnvironmentService = { tmpDir: URI.file(tmpdir()) } as unknown as INativeWorkbenchEnvironmentService;
 
 // This repo's own node_modules/.bin/tsc, used as the "project's installed TypeScript" fixture
 // projects symlink to below - mirrors how ShadowTypeCheckService resolves tsc for a real project
@@ -51,8 +56,9 @@ suite('ShadowTypeCheckService Tests', function () {
 		testWorkspaceDir = URI.file(path.join(tmpdir(), 'ainative-typecheck-test-workspace-' + Date.now() + '-' + Math.random().toString(36).slice(2)));
 		await fileService.createFolder(testWorkspaceDir);
 
-		shadowWorkspaceService = disposables.add(new ShadowWorkspaceService(fileService));
-		typeCheckService = disposables.add(new ShadowTypeCheckService(fileService, shadowWorkspaceService));
+		const mainProcessService = createTestMainProcessService(disposables);
+		shadowWorkspaceService = disposables.add(new ShadowWorkspaceService(fileService, fakeEnvironmentService, mainProcessService));
+		typeCheckService = disposables.add(new ShadowTypeCheckService(fileService, shadowWorkspaceService, mainProcessService));
 	});
 
 	teardown(async () => {

@@ -23,15 +23,18 @@
  *   ensureNodeModulesLinked rather than duplicating that logic.
  */
 
-import { tmpdir } from 'os';
-import * as path from 'path';
-import * as fs from 'fs';
+import * as path from '../../../../base/common/path.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
-import { IFileService } from '../../../../platform/files/common/files.js';
+import { IFileService, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
+import type { INativeWorkbenchEnvironmentService } from '../../../services/environment/electron-sandbox/environmentService.js';
+import { IShadowNodeOpsService } from './shadowNodeOpsTypes.js';
+import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
+import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 
 export const IShadowWorkspaceService = createDecorator<IShadowWorkspaceService>('shadowWorkspaceService');
 
@@ -182,10 +185,18 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		syncedFiles: Map<string, { workspaceRootUri: URI; realUri: URI; baselineRealContent: string | undefined }>;
 	}>();
 
+	private readonly _nodeOps: IShadowNodeOpsService;
+
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
+		@IWorkbenchEnvironmentService private readonly _environmentService: INativeWorkbenchEnvironmentService,
+		@IMainProcessService mainProcessService: IMainProcessService,
 	) {
 		super();
+		// IShadowNodeOpsService is main-process-only (it does a real fs.symlink, which the sandboxed
+		// renderer this class runs in cannot call directly) - reached the same way this contrib
+		// already reaches IAINativeSCMService from the browser tier (see ainativeSCMService.ts).
+		this._nodeOps = ProxyChannel.toService<IShadowNodeOpsService>(mainProcessService.getChannel('ainative-channel-shadowNodeOps'));
 	}
 
 	async createShadowForThread(threadId: string): Promise<ShadowWorkspace> {
@@ -194,7 +205,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 			return this._toShadowWorkspace(threadId, existing);
 		}
 
-		const rootUri = URI.file(path.join(tmpdir(), SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId) + '-' + generateUuid().slice(0, 8)));
+		const rootUri = URI.file(path.join(this._environmentService.tmpDir.fsPath, SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId) + '-' + generateUuid().slice(0, 8)));
 		await this._fileService.createFolder(rootUri);
 
 		const state = { rootUri, syncedFiles: new Map<string, { workspaceRootUri: URI; realUri: URI; baselineRealContent: string | undefined }>() };
@@ -285,7 +296,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 			state = this._shadowOfThreadId.get(threadId)!;
 		}
 
-		const realNodeModulesFsPath = this._findNearestNodeModules(workspaceRootUri.fsPath);
+		const realNodeModulesFsPath = await this._findNearestNodeModules(workspaceRootUri.fsPath);
 		if (!realNodeModulesFsPath) {
 			// No installed dependencies anywhere above the workspace root - nothing to link. Not an
 			// error: a brand-new project, or one that's never had `npm install` run, legitimately has
@@ -301,25 +312,23 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		// requested independently of/before any file sync, e.g. up front when shadow mode turns on).
 		await this._fileService.createFolder(shadowWorkspaceRootUri);
 
-		if (this._existsOnDisk(shadowNodeModulesFsPath)) {
+		if (await this._existsOnDisk(shadowNodeModulesFsPath)) {
 			// Idempotent: already linked (or something else already occupies that path - deliberately
 			// not clobbering a real directory a caller might have put there on purpose). Covers the
 			// repeat-call case (e.g. re-invoked on every type-check run) without re-symlinking each time.
 			return;
 		}
 
-		try {
-			// Symlink, never copy - this is the whole point of the design doc's "pnpm-style" approach:
-			// avoiding the cost of duplicating potentially gigabytes of dependencies on every shadow
-			// workspace. 'dir' is the correct symlink type on Windows for a directory target; ignored
-			// on POSIX platforms where fs.symlink has no notion of typed links.
-			fs.symlinkSync(realNodeModulesFsPath, shadowNodeModulesFsPath, 'dir');
-		} catch (e) {
-			// Best-effort: a failed symlink (e.g. a permissions issue, or a platform without symlink
-			// support enabled - notably unprivileged Windows accounts) should degrade to "third-party
-			// imports don't resolve" (surfaced as valid TS2307 diagnostics by the type-checker, per
-			// shadowTypeCheckService.ts's own module doc), not crash shadow-mode entirely.
-		}
+		// Symlink, never copy - this is the whole point of the design doc's "pnpm-style" approach:
+		// avoiding the cost of duplicating potentially gigabytes of dependencies on every shadow
+		// workspace. Real fs.symlink has no browser-process-safe equivalent (unlike the plain
+		// existence/mtime checks elsewhere in this file, which IFileService already covers), so this
+		// one operation is delegated to the main process via IShadowNodeOpsService. Best-effort: a
+		// failed symlink (e.g. a permissions issue, or a platform without symlink support enabled -
+		// notably unprivileged Windows accounts) should degrade to "third-party imports don't resolve"
+		// (surfaced as valid TS2307 diagnostics by the type-checker, per shadowTypeCheckService.ts's
+		// own module doc), not crash shadow-mode entirely.
+		await this._nodeOps.symlinkDirectory(realNodeModulesFsPath, shadowNodeModulesFsPath).catch(() => { });
 	}
 
 	/**
@@ -330,11 +339,11 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 	 * whether a monorepo root further up also has its own node_modules (pnpm/npm/yarn workspaces all
 	 * hoist in a way where the nearest node_modules is always the one to check first).
 	 */
-	private _findNearestNodeModules(startDirFsPath: string): string | undefined {
+	private async _findNearestNodeModules(startDirFsPath: string): Promise<string | undefined> {
 		let dir = startDirFsPath;
 		for (; ;) {
 			const candidate = path.join(dir, 'node_modules');
-			if (this._existsOnDisk(candidate)) {
+			if (await this._existsOnDisk(candidate)) {
 				return candidate;
 			}
 			const parent = path.dirname(dir);
@@ -343,13 +352,12 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		}
 	}
 
-	/** Real `fs.existsSync`, not IFileService.exists - deliberately synchronous and symlink-aware
-	 * (existsSync follows symlinks, matching what a resolver/compiler actually sees on disk), used
-	 * only for the two node_modules-symlink checks above where IFileService's own async stat call
-	 * would be no more correct and strictly slower for a hot, repeatedly-called path. */
-	private _existsOnDisk(fsPath: string): boolean {
+	/** IFileService.exists, not a raw fs call - works cross-process (unlike Node's fs module, which
+	 * is not resolvable from the sandboxed renderer this service runs in) and is symlink-aware the
+	 * same way existsSync is, which is all either of the two call sites above needs. */
+	private async _existsOnDisk(fsPath: string): Promise<boolean> {
 		try {
-			return fs.existsSync(fsPath);
+			return await this._fileService.exists(URI.file(fsPath));
 		} catch {
 			return false;
 		}
@@ -382,11 +390,14 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 
 	async sweepOrphanedShadows(opts?: { maxAgeMs?: number }): Promise<string[]> {
 		const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_ORPHAN_SWEEP_MAX_AGE_MS;
-		const shadowRootUri = URI.file(path.join(tmpdir(), SHADOW_ROOT_FOLDER_NAME));
+		const shadowRootUri = URI.file(path.join(this._environmentService.tmpDir.fsPath, SHADOW_ROOT_FOLDER_NAME));
 
-		let entries: Awaited<ReturnType<IFileService['resolve']>>['children'];
+		let entries: IFileStatWithMetadata['children'];
 		try {
-			const stat = await this._fileService.resolve(shadowRootUri);
+			// resolveMetadata: true so each child's mtime comes back on this same call - avoids a
+			// second, per-entry stat round-trip (and Node's fs.statSync, which isn't callable from
+			// the sandboxed renderer this service runs in) in the loop below.
+			const stat = await this._fileService.resolve(shadowRootUri, { resolveMetadata: true });
 			entries = stat.children;
 		} catch {
 			// The ainative-shadow root itself doesn't exist yet (e.g. first-ever run of this IDE on
@@ -409,12 +420,9 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 			// the same way as a shadow dir.
 			if (liveRootFsPaths.has(entry.resource.fsPath)) continue;
 
-			let ageMs: number;
-			try {
-				ageMs = now - fs.statSync(entry.resource.fsPath).mtimeMs;
-			} catch {
-				continue; // disappeared between listing and stat-ing (e.g. raced with another sweep/process) - leave it, nothing to clean up
-			}
+			// entry.mtime is non-optional here - resolveMetadata: true on the resolve() call above
+			// means entries is typed as IFileStatWithMetadata['children'], which guarantees it.
+			const ageMs = now - entry.mtime;
 			if (ageMs < maxAgeMs) continue; // young enough to plausibly belong to another, still-running window - leave it alone
 
 			try {
@@ -445,7 +453,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		// Used only by shadowUriFor() when called before createShadowForThread() - the returned URI
 		// won't exist on disk yet, but the path mapping is still useful for callers that just want
 		// to know "where would this file go".
-		return URI.file(path.join(tmpdir(), SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId)));
+		return URI.file(path.join(this._environmentService.tmpDir.fsPath, SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId)));
 	}
 
 	private _mapToShadow(shadowRootUri: URI, workspaceRootUri: URI, realFileUri: URI): URI {

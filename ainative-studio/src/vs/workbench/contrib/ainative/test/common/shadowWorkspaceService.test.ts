@@ -16,6 +16,20 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ShadowWorkspaceService } from '../../common/shadowWorkspaceService.js';
+import { createTestMainProcessService } from './shadowNodeOpsTestUtils.js';
+import type { INativeWorkbenchEnvironmentService } from '../../../../services/environment/electron-sandbox/environmentService.js';
+
+/**
+ * #201: ShadowWorkspaceService now takes INativeWorkbenchEnvironmentService (for tmpDir,
+ * replacing the direct os.tmpdir() call that broke the sandboxed renderer) and IMainProcessService
+ * (to reach IShadowNodeOpsService's real-process symlink, via the same ProxyChannel pattern as
+ * ainativeSCMService.ts). This test still runs under plain Node (test-node, not the renderer), so
+ * a minimal fake plus createTestMainProcessService's real, in-process-bridged
+ * ShadowNodeOpsMainService are enough to exercise the exact same on-disk behavior as before #201's
+ * constructor change. Cast via `unknown` since the fake only implements the one property this
+ * service actually reads (tmpDir) - the real interface carries dozens of unrelated CLI/path fields.
+ */
+const fakeEnvironmentService = { tmpDir: URI.file(tmpdir()) } as unknown as INativeWorkbenchEnvironmentService;
 
 suite('ShadowWorkspaceService Tests', () => {
 	let service: ShadowWorkspaceService;
@@ -34,7 +48,7 @@ suite('ShadowWorkspaceService Tests', () => {
 		testWorkspaceDir = URI.file(path.join(tmpdir(), 'ainative-shadow-test-workspace-' + Date.now()));
 		await fileService.createFolder(testWorkspaceDir);
 
-		service = disposables.add(new ShadowWorkspaceService(fileService));
+		service = disposables.add(new ShadowWorkspaceService(fileService, fakeEnvironmentService, createTestMainProcessService(disposables)));
 	});
 
 	teardown(async () => {
