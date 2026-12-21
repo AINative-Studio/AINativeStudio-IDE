@@ -109,6 +109,9 @@ import '../common/ainativeModelService.js'
 // agent memory service
 import '../common/agentMemoryService.js'
 
+// Cody identity layer 2: session-continuity memory file (#167)
+import '../common/codyMemoryService.js'
+
 // GitHub OAuth service
 import '../common/githubOAuthService.js'
 
