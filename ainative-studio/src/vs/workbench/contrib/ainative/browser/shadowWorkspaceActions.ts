@@ -10,7 +10,7 @@ import { IWorkspaceContextService } from '../../../../platform/workspace/common/
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { localize2 } from '../../../../nls.js';
 import { IChatThreadService } from './chatThreadService.js';
-import { IShadowWorkspaceService } from '../common/shadowWorkspaceService.js';
+import { IShadowWorkspaceService, resolveShadowCopyTarget } from '../common/shadowWorkspaceService.js';
 
 /**
  * Shadow workspace (#159), phase 3 (stretch), first slice.
@@ -48,36 +48,32 @@ registerAction2(class extends Action2 {
 		const notificationService = accessor.get(INotificationService);
 
 		const activeResource = editorService.activeEditor?.resource;
-		if (!activeResource) {
-			notificationService.info(localize2('ainativeShadowCopyNoActiveFile', 'No active file to find a shadow copy for.').value);
-			return;
-		}
-
 		const threadId = chatThreadService.state.currentThreadId;
 		const shadow = threadId ? shadowWorkspaceService.getShadowForThread(threadId) : undefined;
-		if (!threadId || !shadow || !shadow.syncedFsPaths.has(activeResource.fsPath)) {
-			notificationService.info(localize2(
-				'ainativeShadowCopyNotSynced',
-				'This file has no shadow copy yet - the agent has not edited it in shadow mode for the current thread.'
-			).value);
+		const workspaceFolder = activeResource ? workspaceContextService.getWorkspaceFolder(activeResource) : undefined;
+
+		const result = resolveShadowCopyTarget({
+			activeResource,
+			threadId,
+			shadow,
+			workspaceFolderUri: workspaceFolder?.uri,
+			shadowUriFor: (tid, root, real) => shadowWorkspaceService.shadowUriFor(tid, root, real),
+		});
+
+		if (!result.ok) {
+			const message = result.reason === 'no-active-file'
+				? localize2('ainativeShadowCopyNoActiveFile', 'No active file to find a shadow copy for.').value
+				: result.reason === 'not-synced'
+					? localize2('ainativeShadowCopyNotSynced', 'This file has no shadow copy yet - the agent has not edited it in shadow mode for the current thread.').value
+					: localize2('ainativeShadowCopyOutsideWorkspace', 'This file is outside any open workspace folder, so it has no shadow copy to show.').value;
+			notificationService.info(message);
 			return;
 		}
-
-		const workspaceFolder = workspaceContextService.getWorkspaceFolder(activeResource);
-		if (!workspaceFolder) {
-			notificationService.info(localize2(
-				'ainativeShadowCopyOutsideWorkspace',
-				'This file is outside any open workspace folder, so it has no shadow copy to show.'
-			).value);
-			return;
-		}
-
-		const shadowUri = shadowWorkspaceService.shadowUriFor(threadId, workspaceFolder.uri, activeResource);
 
 		await editorService.openEditor({
-			original: { resource: activeResource },
-			modified: { resource: shadowUri },
-			label: localize2('ainativeShadowCopyDiffLabel', 'Real ↔ Shadow: {0}', activeResource.path.split('/').pop() || activeResource.path).value,
+			original: { resource: result.realUri },
+			modified: { resource: result.shadowUri },
+			label: localize2('ainativeShadowCopyDiffLabel', 'Real ↔ Shadow: {0}', result.realUri.path.split('/').pop() || result.realUri.path).value,
 		});
 	}
 });

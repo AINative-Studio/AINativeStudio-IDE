@@ -159,6 +159,50 @@ export interface IShadowWorkspaceService {
 	sweepOrphanedShadows(opts?: { maxAgeMs?: number }): Promise<string[]>;
 }
 
+/**
+ * Outcome of resolveShadowCopyTarget: either a resolved (real, shadow) URI pair ready to open in a
+ * diff editor, or a reason the request can't be fulfilled, for the caller to show as a notification.
+ */
+export type ShadowCopyTargetResult =
+	| { readonly ok: true; readonly realUri: URI; readonly shadowUri: URI }
+	| { readonly ok: false; readonly reason: 'no-active-file' | 'not-synced' | 'outside-workspace' };
+
+/**
+ * Pure decision logic for the "Open Shadow Copy of Active File" command (#159 phase 3 slice,
+ * shadowWorkspaceActions.ts). Extracted here - rather than left inline in the Action2's run() -
+ * so it's unit-testable without a full ServicesAccessor/instantiation-service test harness, which
+ * this contrib area has no existing precedent for (every other #159 test exercises a `common/`
+ * service directly, per shadowWorkspaceService.test.ts and shadowTypeCheckService.test.ts).
+ *
+ * Takes already-resolved inputs (the caller does the actual service lookups) and returns which of
+ * the three "can't proceed" cases applies, or the real/shadow URI pair to open.
+ */
+export function resolveShadowCopyTarget(args: {
+	readonly activeResource: URI | undefined;
+	readonly threadId: string | undefined;
+	readonly shadow: Pick<ShadowWorkspace, 'syncedFsPaths'> | undefined;
+	readonly workspaceFolderUri: URI | undefined;
+	readonly shadowUriFor: (threadId: string, workspaceRootUri: URI, realFileUri: URI) => URI;
+}): ShadowCopyTargetResult {
+	const { activeResource, threadId, shadow, workspaceFolderUri, shadowUriFor } = args;
+
+	if (!activeResource) {
+		return { ok: false, reason: 'no-active-file' };
+	}
+	if (!threadId || !shadow || !shadow.syncedFsPaths.has(activeResource.fsPath)) {
+		return { ok: false, reason: 'not-synced' };
+	}
+	if (!workspaceFolderUri) {
+		return { ok: false, reason: 'outside-workspace' };
+	}
+
+	return {
+		ok: true,
+		realUri: activeResource,
+		shadowUri: shadowUriFor(threadId, workspaceFolderUri, activeResource),
+	};
+}
+
 const SHADOW_ROOT_FOLDER_NAME = 'ainative-shadow';
 // Design doc §3.1/§4's own "older than, say, 24h" framing for the startup orphan sweep.
 const DEFAULT_ORPHAN_SWEEP_MAX_AGE_MS = 24 * 60 * 60 * 1000;
