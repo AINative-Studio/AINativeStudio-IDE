@@ -82,6 +82,7 @@ import './fileService.js'
 
 // register source control management
 import './ainativeSCMService.js'
+import './ainativeSCMServiceRegistration.js'
 
 // register hooks (event-driven agent automation, #162)
 import './hooksService.js'
