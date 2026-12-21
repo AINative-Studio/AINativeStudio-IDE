@@ -23,9 +23,8 @@ import { gitCommitMessage_systemMessage, gitCommitMessage_userMessage } from '..
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js'
 import { ITextFileService, ITextFileSaveEvent } from '../../../services/textfile/common/textfiles.js'
 import { URI } from '../../../../base/common/uri.js'
-import { IMarkerService, MarkerSeverity } from '../../../../platform/markers/common/markers.js'
-import { LintErrorItem } from '../common/toolsServiceTypes.js'
-import { shouldProcessOnSaveHook } from '../common/hooksTypes.js'
+import { IMarkerService } from '../../../../platform/markers/common/markers.js'
+import { shouldProcessOnSaveHook, buildOnSaveLintNotification } from '../common/hooksTypes.js'
 
 /**
  * Hooks: event-driven agent automation (issue #162).
@@ -230,30 +229,15 @@ class HooksService extends Disposable implements IHooksService {
 	}
 
 	private async _checkLintErrorsAfterSave(resource: URI): Promise<void> {
-		const lintErrors = this._markerService
-			.read({ resource })
-			.filter(m => m.severity === MarkerSeverity.Error || m.severity === MarkerSeverity.Warning)
-			.slice(0, MAX_LINT_ERRORS_TO_SHOW)
-			.map((m): LintErrorItem => ({
-				code: typeof m.code === 'string' ? m.code : m.code?.value || '',
-				message: (m.severity === MarkerSeverity.Error ? '(error) ' : '(warning) ') + m.message,
-				startLineNumber: m.startLineNumber,
-				endLineNumber: m.endLineNumber,
-			}))
-
-		if (!lintErrors.length) return
-
-		const errorCount = lintErrors.filter(l => l.message.startsWith('(error)')).length
-		const warningCount = lintErrors.length - errorCount
+		const markers = this._markerService.read({ resource })
 		const fileName = resource.path.split('/').pop() || resource.path
+		const notification = buildOnSaveLintNotification(markers, fileName, MAX_LINT_ERRORS_TO_SHOW)
+
+		if (!notification) return
 
 		this._notificationService.notify({
-			severity: errorCount > 0 ? Severity.Warning : Severity.Info,
-			message: localize2(
-				'ainativeHooksSaveLintSummary',
-				'Cody: {0} has {1} lint issue(s) after save ({2} error(s), {3} warning(s)).',
-				fileName, lintErrors.length, errorCount, warningCount
-			).value,
+			severity: notification.severity === 'warning' ? Severity.Warning : Severity.Info,
+			message: notification.message,
 		})
 	}
 
