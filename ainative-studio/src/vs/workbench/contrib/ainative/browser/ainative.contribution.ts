@@ -86,6 +86,9 @@ import './ainativeSCMService.js'
 // register hooks (event-driven agent automation, #162)
 import './hooksService.js'
 
+// register shadow workspace actions (#159 phase 3, first slice)
+import './shadowWorkspaceActions.js'
+
 // ---------- common (unclear if these actually need to be imported, because they're already imported wherever they're used) ----------
 
 // llmMessage
