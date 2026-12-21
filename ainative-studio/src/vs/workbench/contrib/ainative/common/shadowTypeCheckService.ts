@@ -44,8 +44,8 @@
  * - No pyright/eslint support yet - TypeScript only, per the task's explicit "start with" guidance.
  */
 
-import { execFile } from 'child_process';
-import * as path from 'path';
+import * as path from '../../../../base/common/path.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -53,6 +53,9 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { IShadowWorkspaceService } from './shadowWorkspaceService.js';
+import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
+import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { IAINativeShadowWorkspaceMainService } from './shadowWorkspaceMainTypes.js';
 
 export const IShadowTypeCheckService = createDecorator<IShadowTypeCheckService>('shadowTypeCheckService');
 
@@ -112,11 +115,15 @@ const TSC_DIAGNOSTIC_LINE = /^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+):
 export class ShadowTypeCheckService extends Disposable implements IShadowTypeCheckService {
 	_serviceBrand: undefined;
 
+	private readonly _mainService: IAINativeShadowWorkspaceMainService;
+
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
 		@IShadowWorkspaceService private readonly _shadowWorkspaceService: IShadowWorkspaceService,
+		@IMainProcessService mainProcessService: IMainProcessService,
 	) {
 		super();
+		this._mainService = ProxyChannel.toService<IAINativeShadowWorkspaceMainService>(mainProcessService.getChannel('ainative-channel-shadow-workspace'));
 	}
 
 	async typeCheckShadow(threadId: string): Promise<ShadowTypeCheckResult> {
@@ -318,25 +325,15 @@ export class ShadowTypeCheckService extends Disposable implements IShadowTypeChe
 	}
 
 	private _runTsc(tscBin: string, shadowTsconfigUri: URI, shadowRootUri: URI): Promise<string> {
-		return new Promise<string>((resolve, reject) => {
-			execFile(
-				tscBin,
-				['--noEmit', '-p', shadowTsconfigUri.fsPath, '--pretty', 'false'],
-				{ cwd: shadowRootUri.fsPath, timeout: TSC_TIMEOUT_MS, maxBuffer: MAX_STDOUT_BYTES },
-				(error, stdout) => {
-					// tsc exits non-zero (1 = compiler errors reported, 2 = diagnostics found) whenever
-					// it finds anything to report - that is the expected, successful-run outcome here,
-					// not a failure. Only a genuine spawn failure (ENOENT, timeout killing the process,
-					// stdout exceeding maxBuffer) has no stdout to parse at all; distinguish by checking
-					// whether tsc actually produced output rather than trusting the exit code.
-					if (error && !stdout) {
-						reject(error);
-						return;
-					}
-					resolve(stdout ?? '');
-				}
-			);
-		});
+		// tsc exits non-zero (1 = compiler errors reported, 2 = diagnostics found) whenever it finds
+		// anything to report - that is the expected, successful-run outcome here, not a failure. The
+		// main-process bridge's execFile only rejects on a genuine spawn failure (ENOENT, timeout,
+		// stdout exceeding the cap), matching that same "has real stdout => treat as success" rule.
+		return this._mainService.execFile(
+			tscBin,
+			['--noEmit', '-p', shadowTsconfigUri.fsPath, '--pretty', 'false'],
+			{ cwd: shadowRootUri.fsPath, timeoutMs: TSC_TIMEOUT_MS, maxBufferBytes: MAX_STDOUT_BYTES }
+		);
 	}
 
 	/**
@@ -354,7 +351,7 @@ export class ShadowTypeCheckService extends Disposable implements IShadowTypeChe
 	 * genuinely nothing to run yet.
 	 */
 	private async _resolveTscBinaryPath(startDirFsPath: string): Promise<string | undefined> {
-		const binName = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
+		const binName = isWindows ? 'tsc.cmd' : 'tsc';
 
 		let dir = startDirFsPath;
 		for (; ;) {
@@ -374,10 +371,7 @@ export class ShadowTypeCheckService extends Disposable implements IShadowTypeChe
 	}
 
 	private _isOnPath(binName: string): Promise<boolean> {
-		return new Promise<boolean>((resolve) => {
-			const checkCommand = process.platform === 'win32' ? 'where' : 'which';
-			execFile(checkCommand, [binName], (error) => resolve(!error));
-		});
+		return this._mainService.isOnPath(binName);
 	}
 
 	private _parseDiagnostics(stdout: string, shadowRootUri: URI, shadowToRealUri: Map<string, URI>): ShadowTypeCheckDiagnostic[] {

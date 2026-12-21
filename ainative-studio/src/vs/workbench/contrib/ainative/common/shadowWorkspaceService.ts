@@ -23,15 +23,16 @@
  *   ensureNodeModulesLinked rather than duplicating that logic.
  */
 
-import { tmpdir } from 'os';
-import * as path from 'path';
-import * as fs from 'fs';
+import * as path from '../../../../base/common/path.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { registerSingleton, InstantiationType } from '../../../../platform/instantiation/common/extensions.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
+import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { IAINativeShadowWorkspaceMainService } from './shadowWorkspaceMainTypes.js';
 
 export const IShadowWorkspaceService = createDecorator<IShadowWorkspaceService>('shadowWorkspaceService');
 
@@ -105,8 +106,11 @@ export interface IShadowWorkspaceService {
 	/**
 	 * Maps a real file URI to where it would live in a thread's shadow tree (pure path math, does
 	 * not require the shadow workspace to exist yet, and does not check the file was actually synced).
+	 * Async only because resolving the OS temp directory (for a thread with no shadow workspace yet)
+	 * goes through the main-process bridge the first time it's needed per service instance - see
+	 * _getTmpDir's doc comment.
 	 */
-	shadowUriFor(threadId: string, workspaceRootUri: URI, realFileUri: URI): URI;
+	shadowUriFor(threadId: string, workspaceRootUri: URI, realFileUri: URI): Promise<URI>;
 
 	/**
 	 * Deletes a thread's shadow directory from disk and forgets its bookkeeping. Safe to call for a
@@ -182,10 +186,24 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		syncedFiles: Map<string, { workspaceRootUri: URI; realUri: URI; baselineRealContent: string | undefined }>;
 	}>();
 
+	private readonly _mainService: IAINativeShadowWorkspaceMainService;
+	// Cached after the first call - os.tmpdir() cannot change for the lifetime of this process, and
+	// nearly every public method needs it, so this avoids an IPC round-trip per call.
+	private _tmpDirFsPath: string | undefined;
+
 	constructor(
 		@IFileService private readonly _fileService: IFileService,
+		@IMainProcessService mainProcessService: IMainProcessService,
 	) {
 		super();
+		this._mainService = ProxyChannel.toService<IAINativeShadowWorkspaceMainService>(mainProcessService.getChannel('ainative-channel-shadow-workspace'));
+	}
+
+	private async _getTmpDir(): Promise<string> {
+		if (this._tmpDirFsPath === undefined) {
+			this._tmpDirFsPath = await this._mainService.getTmpDir();
+		}
+		return this._tmpDirFsPath;
 	}
 
 	async createShadowForThread(threadId: string): Promise<ShadowWorkspace> {
@@ -194,7 +212,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 			return this._toShadowWorkspace(threadId, existing);
 		}
 
-		const rootUri = URI.file(path.join(tmpdir(), SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId) + '-' + generateUuid().slice(0, 8)));
+		const rootUri = URI.file(path.join(await this._getTmpDir(), SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId) + '-' + generateUuid().slice(0, 8)));
 		await this._fileService.createFolder(rootUri);
 
 		const state = { rootUri, syncedFiles: new Map<string, { workspaceRootUri: URI; realUri: URI; baselineRealContent: string | undefined }>() };
@@ -207,9 +225,9 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		return state ? this._toShadowWorkspace(threadId, state) : undefined;
 	}
 
-	shadowUriFor(threadId: string, workspaceRootUri: URI, realFileUri: URI): URI {
+	async shadowUriFor(threadId: string, workspaceRootUri: URI, realFileUri: URI): Promise<URI> {
 		const state = this._shadowOfThreadId.get(threadId);
-		const rootUri = state?.rootUri ?? this._plannedRootUri(threadId);
+		const rootUri = state?.rootUri ?? await this._plannedRootUri(threadId);
 		return this._mapToShadow(rootUri, workspaceRootUri, realFileUri);
 	}
 
@@ -285,7 +303,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 			state = this._shadowOfThreadId.get(threadId)!;
 		}
 
-		const realNodeModulesFsPath = this._findNearestNodeModules(workspaceRootUri.fsPath);
+		const realNodeModulesFsPath = await this._findNearestNodeModules(workspaceRootUri.fsPath);
 		if (!realNodeModulesFsPath) {
 			// No installed dependencies anywhere above the workspace root - nothing to link. Not an
 			// error: a brand-new project, or one that's never had `npm install` run, legitimately has
@@ -301,7 +319,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		// requested independently of/before any file sync, e.g. up front when shadow mode turns on).
 		await this._fileService.createFolder(shadowWorkspaceRootUri);
 
-		if (this._existsOnDisk(shadowNodeModulesFsPath)) {
+		if (await this._existsOnDisk(shadowNodeModulesFsPath)) {
 			// Idempotent: already linked (or something else already occupies that path - deliberately
 			// not clobbering a real directory a caller might have put there on purpose). Covers the
 			// repeat-call case (e.g. re-invoked on every type-check run) without re-symlinking each time.
@@ -311,9 +329,9 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		try {
 			// Symlink, never copy - this is the whole point of the design doc's "pnpm-style" approach:
 			// avoiding the cost of duplicating potentially gigabytes of dependencies on every shadow
-			// workspace. 'dir' is the correct symlink type on Windows for a directory target; ignored
-			// on POSIX platforms where fs.symlink has no notion of typed links.
-			fs.symlinkSync(realNodeModulesFsPath, shadowNodeModulesFsPath, 'dir');
+			// workspace. The main-process bridge handles the 'dir' type on Windows for a directory
+			// target; ignored on POSIX platforms where symlinks have no notion of typed links.
+			await this._mainService.createSymlink(realNodeModulesFsPath, shadowNodeModulesFsPath);
 		} catch (e) {
 			// Best-effort: a failed symlink (e.g. a permissions issue, or a platform without symlink
 			// support enabled - notably unprivileged Windows accounts) should degrade to "third-party
@@ -330,11 +348,11 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 	 * whether a monorepo root further up also has its own node_modules (pnpm/npm/yarn workspaces all
 	 * hoist in a way where the nearest node_modules is always the one to check first).
 	 */
-	private _findNearestNodeModules(startDirFsPath: string): string | undefined {
+	private async _findNearestNodeModules(startDirFsPath: string): Promise<string | undefined> {
 		let dir = startDirFsPath;
 		for (; ;) {
 			const candidate = path.join(dir, 'node_modules');
-			if (this._existsOnDisk(candidate)) {
+			if (await this._existsOnDisk(candidate)) {
 				return candidate;
 			}
 			const parent = path.dirname(dir);
@@ -343,13 +361,13 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		}
 	}
 
-	/** Real `fs.existsSync`, not IFileService.exists - deliberately synchronous and symlink-aware
-	 * (existsSync follows symlinks, matching what a resolver/compiler actually sees on disk), used
-	 * only for the two node_modules-symlink checks above where IFileService's own async stat call
-	 * would be no more correct and strictly slower for a hot, repeatedly-called path. */
-	private _existsOnDisk(fsPath: string): boolean {
+	/** Real, symlink-aware existence check (matching what a resolver/compiler actually sees on
+	 * disk) via the main-process bridge, used only for the two node_modules-symlink checks above
+	 * where IFileService.exists's own stat call would be no more correct for a hot,
+	 * repeatedly-called path. */
+	private async _existsOnDisk(fsPath: string): Promise<boolean> {
 		try {
-			return fs.existsSync(fsPath);
+			return await this._mainService.pathExists(fsPath);
 		} catch {
 			return false;
 		}
@@ -382,7 +400,7 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 
 	async sweepOrphanedShadows(opts?: { maxAgeMs?: number }): Promise<string[]> {
 		const maxAgeMs = opts?.maxAgeMs ?? DEFAULT_ORPHAN_SWEEP_MAX_AGE_MS;
-		const shadowRootUri = URI.file(path.join(tmpdir(), SHADOW_ROOT_FOLDER_NAME));
+		const shadowRootUri = URI.file(path.join(await this._getTmpDir(), SHADOW_ROOT_FOLDER_NAME));
 
 		let entries: Awaited<ReturnType<IFileService['resolve']>>['children'];
 		try {
@@ -401,7 +419,6 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		// startup-time caller has an empty _shadowOfThreadId at sweep time by construction.
 		const liveRootFsPaths = new Set(Array.from(this._shadowOfThreadId.values(), s => s.rootUri.fsPath));
 
-		const now = Date.now();
 		const removed: string[] = [];
 		for (const entry of entries) {
 			if (!entry.isDirectory) continue; // the root should only ever contain directories, but
@@ -409,10 +426,8 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 			// the same way as a shadow dir.
 			if (liveRootFsPaths.has(entry.resource.fsPath)) continue;
 
-			let ageMs: number;
-			try {
-				ageMs = now - fs.statSync(entry.resource.fsPath).mtimeMs;
-			} catch {
+			const ageMs = await this._mainService.getAgeMs(entry.resource.fsPath);
+			if (ageMs === undefined) {
 				continue; // disappeared between listing and stat-ing (e.g. raced with another sweep/process) - leave it, nothing to clean up
 			}
 			if (ageMs < maxAgeMs) continue; // young enough to plausibly belong to another, still-running window - leave it alone
@@ -441,11 +456,11 @@ export class ShadowWorkspaceService extends Disposable implements IShadowWorkspa
 		return { threadId, rootUri: state.rootUri, syncedFsPaths: new Set(state.syncedFiles.keys()) };
 	}
 
-	private _plannedRootUri(threadId: string): URI {
+	private async _plannedRootUri(threadId: string): Promise<URI> {
 		// Used only by shadowUriFor() when called before createShadowForThread() - the returned URI
 		// won't exist on disk yet, but the path mapping is still useful for callers that just want
 		// to know "where would this file go".
-		return URI.file(path.join(tmpdir(), SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId)));
+		return URI.file(path.join(await this._getTmpDir(), SHADOW_ROOT_FOLDER_NAME, this._sanitizeForPath(threadId)));
 	}
 
 	private _mapToShadow(shadowRootUri: URI, workspaceRootUri: URI, realFileUri: URI): URI {
