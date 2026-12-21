@@ -185,11 +185,11 @@ export class ToolsService implements IToolsService {
 			return this.shadowWorkspaceService.syncFileIntoShadow(ctx.threadId, workspaceFolder.uri, uri)
 		}
 
-		// Pure path-mapping for a folder target (create_file_or_folder/delete_file_or_folder when
-		// isFolder is true) - shadowUriFor is synchronous path math, no file content involved, so
-		// this doesn't need resolveTargetUri's async syncFileIntoShadow call. Falls back to the
-		// real uri for a folder outside any open workspace folder, same as resolveTargetUri.
-		const resolveFolderUri = (uri: URI, ctx: ToolCallContext): URI => {
+		// Path-mapping for a folder target (create_file_or_folder/delete_file_or_folder when
+		// isFolder is true) - no file content involved, so this doesn't need resolveTargetUri's
+		// sync-into-shadow call. Falls back to the real uri for a folder outside any open
+		// workspace folder, same as resolveTargetUri.
+		const resolveFolderUri = async (uri: URI, ctx: ToolCallContext): Promise<URI> => {
 			const workspaceFolder = workspaceContextService.getWorkspaceFolder(uri)
 			if (!workspaceFolder) return uri
 			return this.shadowWorkspaceService.shadowUriFor(ctx.threadId, workspaceFolder.uri, uri)
@@ -211,7 +211,7 @@ export class ToolsService implements IToolsService {
 			if (!ctx?.shadowModeEnabled) return cwd
 			const workspaceFolder = workspaceContextService.getWorkspace().folders[0]
 			if (!workspaceFolder) return cwd
-			const shadowDirUri = this.shadowWorkspaceService.shadowUriFor(ctx.threadId, workspaceFolder.uri, workspaceFolder.uri)
+			const shadowDirUri = await this.shadowWorkspaceService.shadowUriFor(ctx.threadId, workspaceFolder.uri, workspaceFolder.uri)
 			// the shadow tree only ever gets subdirectories created lazily as individual files are
 			// synced into it (ShadowWorkspaceService.syncFileIntoShadow), so the mirrored workspace
 			// folder itself may not exist on disk yet the first time a thread runs a command before
@@ -362,7 +362,7 @@ export class ToolsService implements IToolsService {
 		// 1, design doc §3.2 "read tools need a parallel redirect... so the agent sees its own
 		// prior edits"), falling back to the real file transparently otherwise - including when
 		// shadow mode is off, or on for a thread that simply hasn't touched this particular file yet.
-		const resolveReadUri = (uri: URI, ctx: ToolCallContext | undefined): URI => {
+		const resolveReadUri = async (uri: URI, ctx: ToolCallContext | undefined): Promise<URI> => {
 			if (!ctx?.shadowModeEnabled) return uri
 			const shadow = this.shadowWorkspaceService.getShadowForThread(ctx.threadId)
 			if (!shadow || !shadow.syncedFsPaths.has(uri.fsPath)) return uri
@@ -373,7 +373,7 @@ export class ToolsService implements IToolsService {
 
 		this.callTool = {
 			read_file: async ({ uri: realUri, startLine, endLine, pageNumber }, ctx) => {
-				const uri = resolveReadUri(realUri, ctx)
+				const uri = await resolveReadUri(realUri, ctx)
 				await voidModelService.initializeModel(uri)
 				const { model } = await voidModelService.getModelSafe(uri)
 				if (model === null) { throw new Error(`No contents; File does not exist.`) }
@@ -455,7 +455,7 @@ export class ToolsService implements IToolsService {
 				return { result: { queryStr, uris, hasNextPage } }
 			},
 			search_in_file: async ({ uri: realUri, query, isRegex }, ctx) => {
-				const uri = resolveReadUri(realUri, ctx)
+				const uri = await resolveReadUri(realUri, ctx)
 				await voidModelService.initializeModel(uri);
 				const { model } = await voidModelService.getModelSafe(uri);
 				if (model === null) { throw new Error(`No contents; File does not exist.`); }
@@ -488,7 +488,7 @@ export class ToolsService implements IToolsService {
 				// directly in the shadow tree's own real-fs location instead, mirroring the real
 				// workspace-relative path the same way shadowUriFor already computes for files.
 				const uri = isFolder
-					? (ctx?.shadowModeEnabled ? resolveFolderUri(realUri, ctx) : realUri)
+					? (ctx?.shadowModeEnabled ? await resolveFolderUri(realUri, ctx) : realUri)
 					: await resolveTargetUri(realUri, ctx)
 				if (isFolder)
 					await fileService.createFolder(uri)
@@ -503,7 +503,7 @@ export class ToolsService implements IToolsService {
 				// content, so a folder delete targets the shadow tree's mirrored path directly
 				// rather than going through the file-sync primitive.
 				const uri = isFolder
-					? (ctx?.shadowModeEnabled ? resolveFolderUri(realUri, ctx) : realUri)
+					? (ctx?.shadowModeEnabled ? await resolveFolderUri(realUri, ctx) : realUri)
 					: await resolveTargetUri(realUri, ctx)
 				await fileService.del(uri, { recursive: isRecursive })
 				return { result: {} }

@@ -16,6 +16,7 @@ import { Schemas } from '../../../../../base/common/network.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ShadowWorkspaceService } from '../../common/shadowWorkspaceService.js';
+import { createTestMainProcessService } from './shadowWorkspaceMainServiceFixture.js';
 
 suite('ShadowWorkspaceService Tests', () => {
 	let service: ShadowWorkspaceService;
@@ -34,7 +35,7 @@ suite('ShadowWorkspaceService Tests', () => {
 		testWorkspaceDir = URI.file(path.join(tmpdir(), 'ainative-shadow-test-workspace-' + Date.now()));
 		await fileService.createFolder(testWorkspaceDir);
 
-		service = disposables.add(new ShadowWorkspaceService(fileService));
+		service = disposables.add(new ShadowWorkspaceService(fileService, createTestMainProcessService()));
 	});
 
 	teardown(async () => {
@@ -121,7 +122,7 @@ suite('ShadowWorkspaceService Tests', () => {
 	test('shadowUriFor throws for a file outside the workspace root', async () => {
 		await service.createShadowForThread('thread-7');
 		const outsideFile = URI.file(path.join(tmpdir(), 'completely-elsewhere.ts'));
-		assert.throws(() => service.shadowUriFor('thread-7', testWorkspaceDir, outsideFile));
+		await assert.rejects(() => service.shadowUriFor('thread-7', testWorkspaceDir, outsideFile));
 	});
 
 	test('disposeShadow deletes the directory and forgets the thread', async () => {
