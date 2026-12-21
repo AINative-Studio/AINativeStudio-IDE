@@ -45,13 +45,15 @@ export const AINativeLoginModal: React.FC<Props> = ({ onClose, onSuccess }) => {
 
 	// Listen for OAuth completion
 	useEffect(() => {
-		const disposable = githubOAuthService.onDidCompleteAuth(async (result) => {
+		const disposable = githubOAuthService.onDidCompleteAuth((result) => {
 			setGithubLoading(false);
 
 			if (result.success && result.token && result.user) {
-				// Store auth data in auth service
-				const loginResult = await authService.login('', '');
-				// OAuth success - token already stored by backend
+				// Adopt the session GitHubOAuthService already obtained from the
+				// backend's code exchange. authService.login() is for email/password
+				// and would 422 on the empty credentials this used to pass it, so the
+				// token/user it returned here was never actually persisted.
+				authService.setSession(result.token, result.refreshToken, result.user);
 				onSuccess();
 			} else {
 				setError(result.error || 'GitHub authentication failed');
